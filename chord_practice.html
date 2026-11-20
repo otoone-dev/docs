@@ -41,9 +41,14 @@ body{font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic UI","Yu Gothic",syste
 .readout{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;color:var(--muted);margin-top:2px}
 .readout b{color:var(--accent);font-size:15px;display:inline-block;min-width:3em}
 .chips{display:flex;gap:6px;margin-top:10px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}
-.chip{flex:1 1 0;min-width:58px;text-align:center;padding:6px 6px;border-radius:9px;background:var(--chip);font-family:Georgia,"Times New Roman",serif;font-weight:700;font-size:15px;border:1px solid transparent;white-space:nowrap}
-.chip.half{flex:.55 1 0;min-width:46px}
+.chip{flex:1 1 0;min-width:66px;text-align:center;padding:5px 6px 6px;border-radius:9px;background:var(--chip);border:1px solid transparent;white-space:nowrap;display:flex;flex-direction:column;align-items:center;gap:1px}
+.chip .rn{font-family:Georgia,"Times New Roman",serif;font-weight:700;font-size:15px;line-height:1.25}
+.chip .fn{font-size:11px;font-weight:700;line-height:1.2;letter-spacing:.02em}
+.chip .fn.fT{color:var(--accent2)}
+.chip .fn.fSD{color:var(--ct)}
+.chip .fn.fD{color:var(--accent)}
 .chip.on{background:var(--chipOn);color:var(--chipOnInk)}
+.chip.on .fn{color:inherit;opacity:.85}
 
 /* ---- controls ---- */
 .controls{padding:14px 14px 16px;display:grid;gap:14px}
@@ -208,7 +213,22 @@ function avoidSemis(sc,q){
   if(sc==='blues')return [5];
   return [];
 }
-const D=(d,a,q,s,b)=>[d,a,q,s,b||4];
+const D=(d,a,q,s,b,f)=>[d,a,q,s,b||4,f];
+/* 度数表記（長調基準）とハーモニック・ファンクション（T / SD / D） */
+const ROMAN=['I','II','III','IV','V','VI','VII'];
+const DOM_Q=['7','7b9','9','13'];
+const TARGET=['I','IIm','IIIm','IV','V','VIm','VIIm♭5'];   // 各度数のダイアトニック（二次ドミナントの解決先表示用）
+function romanOf(d,a,qsym){return (a<0?'♭':a>0?'♯':'')+ROMAN[d]+qsym;}
+function funcOf(d,a,q,sc){
+  if(a<0)return 'D(裏)';
+  if(sc==='blues')return d===4?'D':d===3?'SD':'T';
+  const dom=DOM_Q.includes(q);
+  if(dom&&d!==4)return 'D/'+TARGET[(d+3)%7];           // 二次ドミナント
+  if(d===4)return (q==='m7'||q==='m')?'SD/IV':'D';       // Vm7 → I7 → IV の ii–V の ii
+  if(d===6)return q==='m7b5'?'SD/VIm':'D';
+  if(d===0||d===2||d===5)return 'T';
+  return 'SD';                                           // II, IV
+}
 const PROGS=[
  {g:'シンプル（トライアド）',items:[
   {id:'i4v',name:'I–IV–V–I',ch:[D(0,0,'','ionian'),D(3,0,'','lydian'),D(4,0,'','mixolydian'),D(0,0,'','ionian')]},
@@ -217,7 +237,7 @@ const PROGS=[
   {id:'komuro',name:'vi–IV–V–I（小室進行）',ch:[D(5,0,'m','aeolian'),D(3,0,'','lydian'),D(4,0,'','mixolydian'),D(0,0,'','ionian')]},
   {id:'canon',name:'カノン進行（8小節）',ch:[D(0,0,'','ionian'),D(4,0,'','mixolydian'),D(5,0,'m','aeolian'),D(2,0,'m','phrygian'),D(3,0,'','lydian'),D(0,0,'','ionian'),D(3,0,'','lydian'),D(4,0,'','mixolydian')]},
   {id:'minor145',name:'マイナー i–iv–V7–i',ch:[D(5,0,'m','aeolian'),D(1,0,'m','dorian'),D(2,0,'7','phrygdom'),D(5,0,'m','aeolian')]},
-  {id:'andalus',name:'アンダルシア進行 i–♭VII–♭VI–V7',ch:[D(5,0,'m','aeolian'),D(4,0,'','mixolydian'),D(3,0,'','lydian'),D(2,0,'7','phrygdom')]},
+  {id:'andalus',name:'アンダルシア進行 i–♭VII–♭VI–V7',ch:[D(5,0,'m','aeolian'),D(4,0,'','mixolydian',4,'SD'),D(3,0,'','lydian'),D(2,0,'7','phrygdom')]},
  ]},
  {g:'王道・J-POP（7th付き）',items:[
   {id:'oudou',name:'王道進行 IVmaj7–V7–iii7–vi7',ch:[D(3,0,'maj7','lydian'),D(4,0,'7','mixolydian'),D(2,0,'m7','phrygian'),D(5,0,'m7','aeolian')]},
@@ -259,7 +279,7 @@ const noteLabel=n=>pretty(n.L,n.acc)+(Math.floor((n.midi-accOff(n.acc))/12)-1);
 
 /* キーとコード定義からコードオブジェクトを構築 */
 function buildChord(key,e){
-  const [d,a,q,sc,beats]=e;
+  const [d,a,q,sc,beats,fnOverride]=e;
   const rootPc=(key.pc+MAJ[d]+a+120)%12, rootL=(key.L+d)%7;
   const rs=spell(rootPc,rootL,key), Q=QUAL[q], S=SCALES[sc];
   const mk=([semi,lo])=>{const pc=(rootPc+semi)%12;const s=spell(pc,(rootL+lo)%7,key);return{pc,L:s.L,acc:s.acc,semi};};
@@ -268,7 +288,8 @@ function buildChord(key,e){
   const tonePcs=new Set(tones.map(t=>t.pc));
   const avs=avoidSemis(sc,q);scale.forEach(t=>{t.avoid=avs.includes(t.semi)&&!tonePcs.has(t.pc);});
   return{name:pretty(rs.L,rs.acc)+Q.sym,rootName:pretty(rs.L,rs.acc),root,tones,scale,tonePcs,
-    scaleName:pretty(rs.L,rs.acc)+' '+S.jp,beats,qual:q};
+    scaleName:pretty(rs.L,rs.acc)+' '+S.jp,beats,qual:q,
+    roman:romanOf(d,a,Q.sym),func:fnOverride||funcOf(d,a,q,sc)};
 }
 function buildProgression(key,prog){return prog.ch.map(e=>buildChord(key,e));}
 
@@ -742,7 +763,9 @@ function rebuild(){
   P.idx=0;P.prevAd=null;
   const box=$('chips');box.innerHTML='';
   P.chords.forEach((c,i)=>{
-    const d=document.createElement('div');d.className='chip';d.id='chip'+i;d.textContent=c.name;
+    const d=document.createElement('div');d.className='chip';d.id='chip'+i;d.title=c.name;
+    const fc=c.func.startsWith('T')?'fT':c.func.startsWith('SD')?'fSD':'fD';
+    d.innerHTML=`<span class="rn">${c.roman}</span><span class="fn ${fc}">${c.func}</span>`;
     if(c.beats>4)d.style.flexGrow=1.6;
     box.appendChild(d);
   });
