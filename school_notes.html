@@ -128,7 +128,7 @@ textarea{width:100%;min-height:72px;resize:vertical}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
 <script>
-(function(){
+function main(){
 'use strict';
 var $=function(s){return document.querySelector(s)};
 var LS='schoolNotes.v1';
@@ -199,13 +199,18 @@ function drawRail(els){
   });
   casing.concat(lines).forEach(function(p){p.addTo(railGroup)});   // 白縁 → 路線色 の順
 }
-function overpass(q,i,signal){
+function overpass(q,i,outer){
+  var ac=new AbortController();
+  var to=setTimeout(function(){ac.abort()},20000);            // 20秒で打ち切って次のサーバーへ
+  outer.addEventListener('abort',function(){ac.abort()});
   return fetch(RAIL_ENDPOINTS[i],{method:'POST',body:'data='+encodeURIComponent(q),
-    headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:signal})
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ac.signal})
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
+    .then(function(j){clearTimeout(to);return j})
     .catch(function(err){
-      if(err&&err.name==='AbortError')throw err;
-      if(i+1<RAIL_ENDPOINTS.length)return overpass(q,i+1,signal);
+      clearTimeout(to);
+      if(outer.aborted)throw err;
+      if(i+1<RAIL_ENDPOINTS.length)return overpass(q,i+1,outer);
       throw err;
     });
 }
@@ -227,7 +232,7 @@ function loadRail(){
     railBounds=b;
     railMsg('路線：表示中');
   }).catch(function(err){
-    if(err&&err.name==='AbortError')return;
+    if(seq!==railSeq)return;                                   // 新しい取得に置き換わった
     railMsg('路線：取得失敗（タップで再試行）');
   });
 }
@@ -265,174 +270,6 @@ function sortedItems(){
   function val(it){
     if(k==='name')return it.name||null;
     if(k==='rating')return it.rating||null;
-    return it[k];
-  }
-  return state.items.slice().sort(function(a,b){
-    var x=val(a),y=val(b);
-    var xe=(x==null||x===''),ye=(y==null||y==='');
-    if(xe)return ye?0:1;
-    if(ye)return -1;
-    if(typeof x==='string')return x.localeCompare(y,'ja')*dir;
-    return (x-y)*dir;
-  });
-}
-
-/* ---------- render ---------- */
-var cards={};
-var open={};      // 展開中のカード（再描画しても維持）
-var selId=null;
-
-function render(){
-  var list=$('#list');
-  list.replaceChildren();
-  cards={};
-  var arr=sortedItems();
-  $('#count').textContent=state.items.length+'件';
-  if(!arr.length)list.append(h('div',{class:'empty',text:'「＋追加」で学校を登録できます'}));
-  arr.forEach(function(it,i){list.append(buildCard(it,i+1))});
-  updateMarkers(arr);
-  $('#sortSel').value=state.sortKey;
-  $('#dirBtn').textContent=state.sortDir==='asc'?'↑':'↓';
-  $('#dirBtn').disabled=state.sortKey==='manual';
-}
-
-function updateMarkers(arr){
-  layer.clearLayers();
-  (arr||sortedItems()).forEach(function(it,i){
-    if(!hasLoc(it))return;
-    var m=L.marker([it.lat,it.lng],{icon:pinIcon(i+1,it.name),title:it.name||''}).addTo(layer);
-    m.bindTooltip(it.name||'(名称未入力)');
-    m.on('click',function(){focusCard(it.id)});
-  });
-}
-
-function focusCard(id){
-  var c=cards[id];if(!c)return;
-  c.scrollIntoView({behavior:'smooth',block:'start'});
-  c.classList.add('flash');
-  setTimeout(function(){c.classList.remove('flash')},1200);
-}
-
-function buildCard(it,no){
-  var badge=h('div',{class:'badge'+(hasLoc(it)?'':' none'),text:String(no)});
-  function paintBadge(){var c=colorOf(it.name);badge.style.background=c[0];badge.style.color=c[1]}
-  paintBadge();
-
-  var name=h('input',{class:'nm',value:it.name||'',placeholder:'学校名','aria-label':'学校名',
-    oninput:function(e){it.name=e.target.value;save();paintBadge()},
-    onchange:function(){if(state.sortKey==='name')render();else updateMarkers()}});
-
-  function numInput(k,step,label){
-    return h('input',{class:'num',type:'number',inputmode:'decimal',step:step,min:'0',placeholder:'–','aria-label':label,
-      value:it[k]==null?'':String(it[k]),
-      oninput:function(e){it[k]=e.target.value===''?null:Number(e.target.value);save()},
-      onchange:function(){if(state.sortKey===k)render()}});
-  }
-  var dev=numInput('dev','0.1','偏差値');
-  var train=numInput('trainMin','1','電車（分）');
-  var walk=numInput('walkMin','1','徒歩（分）');
-
-  /* --- 詳細（エキスパンダー内） --- */
-  var place=h('input',{value:it.place||'',placeholder:'地点（住所・駅名など）','aria-label':'地点',
-    oninput:function(e){it.place=e.target.value;save()}});
-  var find=h('button',{class:'sm',text:'📍 検索',onclick:function(){
-    openSheet('地点を検索：'+(it.name||'学校'),place.value||it.name,function(r){
-      it.lat=r.lat;it.lng=r.lng;if(r.title)it.place=r.title;
-      save();render();map.setView([it.lat,it.lng],15);
-    },function(r){
-      it.lat=r.lat;it.lng=r.lng;save();render();map.setView([it.lat,it.lng],15);
-      if(!it.place)reverse(r.lat,r.lng).then(function(t){if(t&&!it.place){it.place=t;save();render()}});
-    });
-  }});
-  var go=h('button',{class:'sm',text:'◎','aria-label':'地図で表示',onclick:function(){
-    if(hasLoc(it)){map.setView([it.lat,it.lng],16);$('#list').scrollTop=$('#list').scrollTop}else alert('地点が未設定です');
-  }});
-
-  var stars=h('div',{class:'stars'});
-  function paintStars(){
-    stars.replaceChildren();
-    for(var s=1;s<=5;s++)(function(s){
-      stars.append(h('button',{class:s<=it.rating?'on':'',text:'★','aria-label':'評価'+s,onclick:function(){
-        it.rating=(it.rating===s)?0:s;save();
-        if(state.sortKey==='rating')render();else paintStars();
-      }}));
-    })(s);
-  }
-  paintStars();
-  var del=h('button',{class:'sm',text:'🗑 削除',onclick:function(){
-    if(confirm('「'+(it.name||'名称未入力')+'」を削除しますか？')){
-      state.items=state.items.filter(function(x){return x!==it});delete open[it.id];save();render();
-    }}});
-
-  var note=h('textarea',{placeholder:'感想・メモ（雰囲気、設備、説明会の印象など）',value:it.note||'',
-    oninput:function(e){it.note=e.target.value;save()}});
-
-  var detail=h('div',{class:'detail'},
-    h('div',{class:'place'},place,find,go),
-    h('div',{class:'line'},stars,del),
-    note);
-  detail.hidden=!open[it.id];
-
-  var tg=h('button',{class:'tg'+(open[it.id]?' open':''),text:'▾','aria-label':'詳細を開閉','aria-expanded':String(!!open[it.id]),
-    onclick:function(){
-      open[it.id]=!open[it.id];
-      detail.hidden=!open[it.id];
-      tg.classList.toggle('open',!!open[it.id]);
-      tg.setAttribute('aria-expanded',String(!!open[it.id]));
-    }});
-
-  var card=h('div',{class:'card','data-id':it.id,
-    onfocusin:function(){
-      if(selId!==it.id){selId=it.id;if(hasLoc(it))map.panTo([it.lat,it.lng])}
-    }},
-    h('div',{class:'sum'},badge,name,dev,train,walk,tg),
-    detail);
-  cards[it.id]=card;
-  return card;
-}
-
-/* ---------- geocoding ---------- */
-function geocode(q){
-  var out=[];
-  return fetch('https://msearch.gsi.go.jp/address-search/AddressSearch?q='+encodeURIComponent(q))
-    .then(function(r){return r.json()})
-    .then(function(j){
-      (j||[]).slice(0,8).forEach(function(f){
-        var c=f.geometry&&f.geometry.coordinates;
-        if(c)out.push({title:(f.properties&&f.properties.title)||q,lat:c[1],lng:c[0]});
-      });
-    }).catch(function(){})
-    .then(function(){
-      if(out.length)return out;
-      return fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=ja&countrycodes=jp&q='+encodeURIComponent(q))
-        .then(function(r){return r.json()})
-        .then(function(j){
-          (j||[]).forEach(function(f){out.push({title:f.display_name,lat:parseFloat(f.lat),lng:parseFloat(f.lon)})});
-          return out;
-        }).catch(function(){return out});
-    });
-}
-function reverse(lat,lng){
-  return fetch('https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat='+lat+'&lon='+lng)
-    .then(function(r){return r.json()})
-    .then(function(j){return (j&&j.results&&j.results.lv01Nm)||''})
-    .catch(function(){return ''});
-}
-
-/* ---------- search sheet / map pick ---------- */
-var sheetCb=null,pickCb=null,sheetPickCb=null;
-function openSheet(title,q,onSelect,onPick){
-  sheetCb=onSelect;sheetPickCb=onPick;
-  $('#sheetTitle').textContent=title;
-  $('#sheetQ').value=q||'';
-  $('#sheetRes').replaceChildren();
-  $('#sheet').hidden=false;
-  if(q)doSearch();else setTimeout(function(){$('#sheetQ').focus()},50);
-}
-function closeSheet(){$('#sheet').hidden=true}
-function doSearch(){
-  var q=$('#sheetQ').value.trim();if(!q)return;
-  var res=$ if(k==='rating')return it.rating||null;
     return it[k];
   }
   return state.items.slice().sort(function(a,b){
@@ -803,10 +640,39 @@ $('#file').addEventListener('change',function(e){
   });
 })();
 
+function paintRailBtn(){$('#railBtn').classList.toggle('pri',railOn)}
+$('#railBtn').addEventListener('click',function(){
+  railOn=!railOn;
+  try{localStorage.setItem('schoolNotes.rail',railOn?'1':'0')}catch(e){}
+  paintRailBtn();railBounds=null;loadRail();
+});
+$('#railMsg').addEventListener('click',function(){railBounds=null;loadRail()});
+paintRailBtn();
+
 render();
 fitAll();
-setTimeout(function(){map.invalidateSize()},200);
-})();
+setTimeout(function(){map.invalidateSize();scheduleRail()},200);
+}
+
+/* Leafletが読み込めない場合は別のCDNを順に試す */
+(function boot(i){
+  if(window.L){main();return}
+  var srcs=['https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js','https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
+  if(i===0){
+    var css=document.createElement('link');css.rel='stylesheet';
+    css.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';document.head.appendChild(css);
+  }
+  if(i>=srcs.length){
+    var m=document.getElementById('map');
+    if(m)m.textContent='地図ライブラリ(Leaflet)を読み込めませんでした。通信状況を確認して再読み込みしてください。';
+    return;
+  }
+  var s=document.createElement('script');
+  s.src=srcs[i];
+  s.onload=function(){boot(i+1)};
+  s.onerror=function(){boot(i+1)};
+  document.head.appendChild(s);
+})(0);
 </script>
 </body>
 </html>
