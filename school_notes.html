@@ -66,6 +66,9 @@ textarea{width:100%;min-height:72px;resize:vertical}
 #sheetRes button{text-align:left}
 .meta{font-size:12px;color:var(--sub)}
 .empty{text-align:center;color:var(--sub);padding:30px 10px}
+.leaflet-tooltip.stn{background:none;border:0;box-shadow:none;padding:0;margin:0;font-size:11px;font-weight:700;color:#1d2129;white-space:nowrap;text-shadow:-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff,1px 1px 0 #fff,0 0 3px #fff}
+.leaflet-tooltip.stn::before{display:none}
+.leaflet-container:not(.lbl) .leaflet-tooltip.stn{display:none}
 </style>
 </head>
 <body>
@@ -162,82 +165,144 @@ var map=L.map('map',{zoomControl:true}).setView([35.68,139.76],11);
 L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',{
   maxZoom:18,attribution:'<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>'
 }).addTo(map);
-/* ---------- 路線図レイヤー（地図 → 路線図 → 番号ピン の順） ----------
-   OSMの鉄道路線リレーションをOverpass APIから取得し、路線色で描画する */
+/* ---------- 路線図レイヤー（自前データ。地図 → 路線 → 番号ピン の順） ----------
+   駅の緯度経度を直線で結んで描画する。座標を直したいときは STN の数値だけ変更すればよい */
 map.createPane('railPane');
 map.getPane('railPane').style.zIndex=250;          // tilePane(200) と markerPane(600) の間
 map.getPane('railPane').style.pointerEvents='none';
 var railRenderer=L.svg({pane:'railPane',padding:0.5});
-var railGroup=L.layerGroup().addTo(map);
-var RAIL_MIN_ZOOM=12;
-var RAIL_ENDPOINTS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
-var railOn=true,railBounds=null,railAbort=null,railTimer=null,railSeq=0;
+var railGroup=L.layerGroup();
+var railOn=true;
 try{if(localStorage.getItem('schoolNotes.rail')==='0')railOn=false}catch(e){}
-map.attributionControl.addAttribution('路線 &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>');
 
-function railMsg(t){var e=$('#railMsg');if(e)e.textContent=t||''}
-function railColor(tags){
-  var c=tags.colour||tags.color;
-  if(c&&/^#?[0-9a-fA-F]{3,8}$/.test(c))return c.charAt(0)==='#'?c:'#'+c;
-  if(c&&/^[a-zA-Z]+$/.test(c))return c;
-  var s=(tags.name||tags.ref||tags.operator||'x'),n=0;
-  for(var i=0;i<s.length;i++)n=(n*31+s.charCodeAt(i))>>>0;
-  return 'hsl('+(n%360)+',70%,42%)';
-}
-function drawRail(els){
-  railGroup.clearLayers();
-  var casing=[],lines=[];
-  els.forEach(function(r){
-    if(r.type!=='relation'||!r.members)return;
-    var col=railColor(r.tags||{});
-    r.members.forEach(function(m){
-      if(m.type!=='way'||!m.geometry||m.geometry.length<2)return;
-      var pts=m.geometry.map(function(g){return [g.lat,g.lon]});
-      casing.push(L.polyline(pts,{pane:'railPane',renderer:railRenderer,interactive:false,color:'#fff',weight:7,opacity:.85,lineCap:'butt'}));
-      lines.push(L.polyline(pts,{pane:'railPane',renderer:railRenderer,interactive:false,color:col,weight:4,opacity:1,lineCap:'butt'}));
+var STN={
+  /* 東横線 */
+  '渋谷':[35.6591,139.7016],'代官山':[35.6484,139.7030],'中目黒':[35.6440,139.6988],'祐天寺':[35.6337,139.6925],
+  '学芸大学':[35.6286,139.6859],'都立大学':[35.6177,139.6773],'自由が丘':[35.6076,139.6694],'田園調布':[35.5958,139.6685],
+  '多摩川':[35.5880,139.6693],'新丸子':[35.5788,139.6633],'武蔵小杉':[35.5764,139.6595],'元住吉':[35.5683,139.6561],
+  '日吉':[35.5547,139.6465],'綱島':[35.5388,139.6341],'大倉山':[35.5265,139.6279],'菊名':[35.5100,139.6313],
+  '妙蓮寺':[35.4994,139.6223],'白楽':[35.4893,139.6205],'東白楽':[35.4824,139.6279],'反町':[35.4723,139.6296],'横浜':[35.4658,139.6224],
+  /* 田園都市線 */
+  '池尻大橋':[35.6504,139.6849],'三軒茶屋':[35.6437,139.6702],'駒沢大学':[35.6334,139.6620],'桜新町':[35.6309,139.6446],
+  '用賀':[35.6264,139.6338],'二子玉川':[35.6115,139.6270],'二子新地':[35.6090,139.6190],'高津':[35.6035,139.6130],
+  '溝の口':[35.6004,139.6107],'梶が谷':[35.5910,139.5990],'宮崎台':[35.5851,139.5898],'宮前平':[35.5800,139.5795],
+  '鷺沼':[35.5745,139.5705],'たまプラーザ':[35.5760,139.5560],'あざみ野':[35.5688,139.5533],'江田':[35.5622,139.5378],
+  '市が尾':[35.5592,139.5256],'藤が丘':[35.5588,139.5185],'青葉台':[35.5432,139.5163],'田奈':[35.5340,139.5040],
+  '長津田':[35.5313,139.4937],'つくし野':[35.5200,139.4800],'すずかけ台':[35.5130,139.4730],
+  '南町田グランベリーパーク':[35.5090,139.4670],'つきみ野':[35.5075,139.4550],'中央林間':[35.5082,139.4442],
+  /* 半蔵門線 */
+  '表参道':[35.6654,139.7126],'青山一丁目':[35.6727,139.7241],'永田町':[35.6797,139.7403],'半蔵門':[35.6858,139.7413],
+  '九段下':[35.6958,139.7516],'神保町':[35.6959,139.7576],'大手町':[35.6867,139.7663],'三越前':[35.6859,139.7735],
+  '水天宮前':[35.6827,139.7852],'清澄白河':[35.6820,139.7987],'住吉':[35.6880,139.8160],'錦糸町':[35.6969,139.8147],'押上':[35.7106,139.8131],
+  /* 大井町線 */
+  '大井町':[35.6064,139.7348],'下神明':[35.6075,139.7291],'戸越公園':[35.6128,139.7203],'中延':[35.6140,139.7121],
+  '荏原町':[35.6155,139.7057],'旗の台':[35.6144,139.7025],'北千束':[35.6096,139.6924],'大岡山':[35.6084,139.6853],
+  '緑が丘':[35.6071,139.6787],'九品仏':[35.6064,139.6636],'尾山台':[35.6063,139.6573],'等々力':[35.6058,139.6477],'上野毛':[35.6087,139.6414],
+  /* 世田谷線 */
+  '西太子堂':[35.6451,139.6663],'若林':[35.6447,139.6551],'松陰神社前':[35.6447,139.6508],'世田谷':[35.6475,139.6488],
+  '上町':[35.6475,139.6439],'宮の坂':[35.6492,139.6413],'山下':[35.6502,139.6358],'松原':[35.6571,139.6418],'下高井戸':[35.6612,139.6412],
+  /* 南武線 */
+  '川崎':[35.5307,139.6968],'尻手':[35.5390,139.6855],'矢向':[35.5475,139.6805],'鹿島田':[35.5560,139.6760],
+  '平間':[35.5625,139.6715],'向河原':[35.5700,139.6640],'武蔵中原':[35.5840,139.6440],'武蔵新城':[35.5918,139.6280],
+  '津田山':[35.6050,139.6040],'久地':[35.6105,139.5960],'宿河原':[35.6170,139.5835],'登戸':[35.6197,139.5705],
+  '中野島':[35.6290,139.5560],'稲田堤':[35.6375,139.5400],'矢野口':[35.6380,139.5240],'稲城長沼':[35.6350,139.5040],
+  '南多摩':[35.6400,139.4880],'府中本町':[35.6640,139.4775],'分倍河原':[35.6625,139.4660],'西府':[35.6655,139.4555],
+  '谷保':[35.6738,139.4455],'矢川':[35.6805,139.4385],'西国立':[35.6872,139.4310],'立川':[35.6980,139.4137],
+  /* 山手線 */
+  '品川':[35.6285,139.7387],'大崎':[35.6197,139.7286],'五反田':[35.6262,139.7235],'目黒':[35.6339,139.7158],
+  '恵比寿':[35.6467,139.7101],'原宿':[35.6702,139.7027],'代々木':[35.6833,139.7020],'新宿':[35.6896,139.7006],
+  '新大久保':[35.7012,139.7000],'高田馬場':[35.7126,139.7038],'目白':[35.7210,139.7066],'池袋':[35.7295,139.7109],
+  '大塚':[35.7314,139.7285],'巣鴨':[35.7336,139.7393],'駒込':[35.7369,139.7469],'田端':[35.7381,139.7608],
+  '西日暮里':[35.7320,139.7669],'日暮里':[35.7281,139.7710],'鶯谷':[35.7206,139.7780],'上野':[35.7138,139.7774],
+  '御徒町':[35.7075,139.7748],'秋葉原':[35.6984,139.7731],'神田':[35.6918,139.7709],'東京':[35.6812,139.7671],
+  '有楽町':[35.6750,139.7631],'新橋':[35.6659,139.7583],'浜松町':[35.6555,139.7571],'田町':[35.6456,139.7476],
+  '高輪ゲートウェイ':[35.6355,139.7405],
+  /* 横浜線 */
+  '東神奈川':[35.4780,139.6317],'大口':[35.4953,139.6295],'新横浜':[35.5075,139.6171],'小机':[35.5148,139.6039],
+  '鴨居':[35.5160,139.5760],'中山':[35.5130,139.5410],'十日市場':[35.5170,139.5190],'成瀬':[35.5420,139.4730],
+  '町田':[35.5420,139.4455],'古淵':[35.5560,139.4200],'淵野辺':[35.5683,139.4050],'矢部':[35.5720,139.3940],
+  '相模原':[35.5780,139.3730],'橋本':[35.5950,139.3450],'相原':[35.6094,139.3226],'八王子みなみ野':[35.6300,139.3310],
+  '片倉':[35.6470,139.3330],'八王子':[35.6556,139.3388],
+  /* 横浜市営ブルーライン */
+  '湘南台':[35.3999,139.4659],'下飯田':[35.4105,139.4805],'立場':[35.4130,139.4950],'中田':[35.4125,139.5065],
+  '踊場':[35.4075,139.5190],'戸塚':[35.4013,139.5325],'舞岡':[35.4093,139.5455],'下永谷':[35.4125,139.5560],
+  '上永谷':[35.4100,139.5650],'港南中央':[35.4115,139.5790],'上大岡':[35.4097,139.5948],'弘明寺':[35.4245,139.6097],
+  '蒔田':[35.4303,139.6200],'阪東橋':[35.4382,139.6283],'伊勢佐木長者町':[35.4405,139.6318],'関内':[35.4439,139.6350],
+  '桜木町':[35.4510,139.6310],'高島町':[35.4596,139.6296],'三ツ沢下町':[35.4730,139.6125],'三ツ沢上町':[35.4792,139.6050],
+  '片倉町':[35.4892,139.6050],'岸根公園':[35.4980,139.6120],'北新横浜':[35.5165,139.6020],'新羽':[35.5240,139.6060],
+  '仲町台':[35.5410,139.5830],'センター南':[35.5470,139.5720],'センター北':[35.5520,139.5700],'中川':[35.5580,139.5640],
+  /* グリーンライン */
+  '川和町':[35.5340,139.5540],'都筑ふれあいの丘':[35.5430,139.5640],'北山田':[35.5550,139.5920],'東山田':[35.5580,139.6040],
+  '高田':[35.5560,139.6190],'日吉本町':[35.5520,139.6350],
+  /* 東海道線・横須賀線 */
+  '保土ケ谷':[35.4420,139.5997],'東戸塚':[35.4262,139.5535],'西大井':[35.6010,139.7215],'新川崎':[35.5490,139.6615],
+  '大森':[35.5890,139.7285],'蒲田':[35.5625,139.7160],'鶴見':[35.5085,139.6765],
+  /* 小田急線 */
+  '南新宿':[35.6825,139.6965],'参宮橋':[35.6797,139.6911],'代々木八幡':[35.6672,139.6849],'代々木上原':[35.6692,139.6791],
+  '東北沢':[35.6640,139.6730],'下北沢':[35.6613,139.6670],'世田谷代田':[35.6545,139.6610],'梅ヶ丘':[35.6520,139.6525],
+  '豪徳寺':[35.6488,139.6475],'経堂':[35.6483,139.6393],'千歳船橋':[35.6470,139.6270],'祖師ヶ谷大蔵':[35.6444,139.6179],
+  '成城学園前':[35.6423,139.6015],'喜多見':[35.6376,139.5870],'狛江':[35.6322,139.5775],'和泉多摩川':[35.6270,139.5710],
+  '向ヶ丘遊園':[35.6195,139.5590],'生田':[35.6190,139.5465],'読売ランド前':[35.6120,139.5340],'百合ヶ丘':[35.6082,139.5168],
+  '新百合ヶ丘':[35.6044,139.5062],'柿生':[35.5942,139.4912],'鶴川':[35.5785,139.4745],'玉川学園前':[35.5618,139.4630]
+};
+var RAIL_LINES=[
+  {n:'東海道線',c:'#F68B1E',s:['東京','新橋','~浜松町','~田町','品川','~大森','~蒲田','川崎','~鶴見','横浜','保土ケ谷','東戸塚','戸塚']},
+  {n:'横須賀線',c:'#2B5DA8',s:['東京','新橋','~浜松町','~田町','品川','西大井','武蔵小杉','新川崎','~鶴見','横浜','保土ケ谷','東戸塚','戸塚']},
+  {n:'小田急線',c:'#00B8D4',s:['新宿','南新宿','参宮橋','代々木八幡','代々木上原','東北沢','下北沢','世田谷代田','梅ヶ丘','豪徳寺','経堂','千歳船橋','祖師ヶ谷大蔵','成城学園前','喜多見','狛江','和泉多摩川','登戸','向ヶ丘遊園','生田','読売ランド前','百合ヶ丘','新百合ヶ丘','柿生','鶴川','玉川学園前','町田']},
+  {n:'横浜線',c:'#B5CC2E',s:['東神奈川','大口','菊名','新横浜','小机','鴨居','中山','十日市場','長津田','成瀬','町田','古淵','淵野辺','矢部','相模原','橋本','相原','八王子みなみ野','片倉','八王子']},
+  {n:'山手線',c:'#80C241',loop:1,s:['品川','大崎','五反田','目黒','恵比寿','渋谷','原宿','代々木','新宿','新大久保','高田馬場','目白','池袋','大塚','巣鴨','駒込','田端','西日暮里','日暮里','鶯谷','上野','御徒町','秋葉原','神田','東京','有楽町','新橋','浜松町','田町','高輪ゲートウェイ']},
+  {n:'ブルーライン',c:'#0072BC',s:['湘南台','下飯田','立場','中田','踊場','戸塚','舞岡','下永谷','上永谷','港南中央','上大岡','弘明寺','蒔田','阪東橋','伊勢佐木長者町','関内','桜木町','高島町','横浜','三ツ沢下町','三ツ沢上町','片倉町','岸根公園','新横浜','北新横浜','新羽','仲町台','センター南','センター北','中川','あざみ野']},
+  {n:'グリーンライン',c:'#00A63C',s:['中山','川和町','都筑ふれあいの丘','センター南','センター北','北山田','東山田','高田','日吉本町','日吉']},
+  {n:'南武線',c:'#F5B800',s:['川崎','尻手','矢向','鹿島田','平間','向河原','武蔵小杉','武蔵中原','武蔵新城','溝の口','津田山','久地','宿河原','登戸','中野島','稲田堤','矢野口','稲城長沼','南多摩','府中本町','分倍河原','西府','谷保','矢川','西国立','立川']},
+  {n:'半蔵門線',c:'#8F76D6',s:['渋谷','表参道','青山一丁目','永田町','半蔵門','九段下','神保町','大手町','三越前','水天宮前','清澄白河','住吉','錦糸町','押上']},
+  {n:'世田谷線',c:'#2A9DF4',s:['三軒茶屋','西太子堂','若林','松陰神社前','世田谷','上町','宮の坂','山下','松原','下高井戸']},
+  {n:'大井町線',c:'#F18C43',s:['大井町','下神明','戸越公園','中延','荏原町','旗の台','北千束','大岡山','緑が丘','自由が丘','九品仏','尾山台','等々力','上野毛','二子玉川']},
+  {n:'東横線',c:'#DA0442',s:['渋谷','代官山','中目黒','祐天寺','学芸大学','都立大学','自由が丘','田園調布','多摩川','新丸子','武蔵小杉','元住吉','日吉','綱島','大倉山','菊名','妙蓮寺','白楽','東白楽','反町','横浜']},
+  {n:'田園都市線',c:'#20A288',s:['渋谷','池尻大橋','三軒茶屋','駒沢大学','桜新町','用賀','二子玉川','二子新地','高津','溝の口','梶が谷','宮崎台','宮前平','鷺沼','たまプラーザ','あざみ野','江田','市が尾','藤が丘','青葉台','田奈','長津田','つくし野','すずかけ台','南町田グランベリーパーク','つきみ野','中央林間']}
+];
+var railCasings=[],railLines=[],railDots=[];
+(function buildRail(){
+  var st={};                                   // 駅名 → 通る路線の色（乗換駅は複数）
+  RAIL_LINES.forEach(function(ln){
+    var pts=[];
+    ln.s.forEach(function(nm){
+      var via=nm.charAt(0)==='~';                // '~名' は線だけ通す通過点（駅丸なし）
+      if(via)nm=nm.slice(1);
+      var p=STN[nm];if(!p)return;
+      pts.push(p);
+      if(!via)(st[nm]=st[nm]||[]).push(ln.c);
     });
+    if(ln.loop)pts.push(pts[0]);   // 環状線は始点に戻して閉じる
+    railCasings.push(L.polyline(pts,{pane:'railPane',renderer:railRenderer,interactive:false,color:'#fff',weight:7,opacity:.9,lineCap:'round',lineJoin:'round'}));
+    railLines.push(L.polyline(pts,{pane:'railPane',renderer:railRenderer,interactive:false,color:ln.c,weight:4,opacity:1,lineCap:'round',lineJoin:'round'}));
   });
-  casing.concat(lines).forEach(function(p){p.addTo(railGroup)});   // 白縁 → 路線色 の順
-}
-function overpass(q,i,outer){
-  var ac=new AbortController();
-  var to=setTimeout(function(){ac.abort()},20000);            // 20秒で打ち切って次のサーバーへ
-  outer.addEventListener('abort',function(){ac.abort()});
-  return fetch(RAIL_ENDPOINTS[i],{method:'POST',body:'data='+encodeURIComponent(q),
-    headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ac.signal})
-    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
-    .then(function(j){clearTimeout(to);return j})
-    .catch(function(err){
-      clearTimeout(to);
-      if(outer.aborted)throw err;
-      if(i+1<RAIL_ENDPOINTS.length)return overpass(q,i+1,outer);
-      throw err;
+  railCasings.concat(railLines).forEach(function(p){p.addTo(railGroup)});   // 白縁 → 路線色
+  Object.keys(st).forEach(function(nm){
+    var cols=st[nm],n=cols.length,outer=null;
+    cols.forEach(function(col,i){                // 乗換駅は色違いの同心円
+      var c=L.circleMarker(STN[nm],{pane:'railPane',renderer:railRenderer,interactive:false,
+        radius:4,fillColor:col,fillOpacity:1,color:'#fff',weight:2});
+      c.addTo(railGroup);
+      railDots.push({c:c,idx:i,n:n});
+      if(i===0)outer=c;
     });
-}
-function loadRail(){
-  if(!railOn){railGroup.clearLayers();railBounds=null;railMsg('');return}
-  if(map.getZoom()<RAIL_MIN_ZOOM){railGroup.clearLayers();railBounds=null;railMsg('路線：拡大すると表示');return}
-  var view=map.getBounds();
-  if(railBounds&&railBounds.contains(view))return;             // 取得済み範囲内なら再取得しない
-  var b=view.pad(0.3);
-  var bb=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].map(function(v){return v.toFixed(5)}).join(',');
-  var q='[out:json][timeout:25];relation["route"~"^(train|subway|light_rail|monorail|tram)$"]('+bb+');out geom qt;';
-  if(railAbort)railAbort.abort();
-  railAbort=new AbortController();
-  var seq=++railSeq;
-  railMsg('路線：読込中…');
-  overpass(q,0,railAbort.signal).then(function(j){
-    if(seq!==railSeq)return;
-    drawRail(j.elements||[]);
-    railBounds=b;
-    railMsg('路線：表示中');
-  }).catch(function(err){
-    if(seq!==railSeq)return;                                   // 新しい取得に置き換わった
-    railMsg('路線：取得失敗（タップで再試行）');
+    outer.bindTooltip(nm,{permanent:true,direction:'right',offset:[6,0],className:'stn',opacity:1});
   });
+})();
+function styleRail(){
+  var z=map.getZoom();
+  var base=z<=12?3:z===13?4:z===14?5:6;
+  var w=z<=12?3:4;
+  railLines.forEach(function(p){p.setStyle({weight:w})});
+  railCasings.forEach(function(p){p.setStyle({weight:w+3})});
+  railDots.forEach(function(d){d.c.setRadius(base+(d.n-1-d.idx)*3)});
+  map.getContainer().classList.toggle('lbl',z>=14);   // 駅名はズームしたら表示
 }
-function scheduleRail(){clearTimeout(railTimer);railTimer=setTimeout(loadRail,500)}
-map.on('moveend',scheduleRail);
+function applyRail(){
+  if(railOn){if(!map.hasLayer(railGroup))railGroup.addTo(map);styleRail()}
+  else map.removeLayer(railGroup);
+}
+map.on('zoomend',styleRail);
 var layer=L.layerGroup().addTo(map);
 window.addEventListener('resize',function(){map.invalidateSize()});
 
@@ -644,14 +709,14 @@ function paintRailBtn(){$('#railBtn').classList.toggle('pri',railOn)}
 $('#railBtn').addEventListener('click',function(){
   railOn=!railOn;
   try{localStorage.setItem('schoolNotes.rail',railOn?'1':'0')}catch(e){}
-  paintRailBtn();railBounds=null;loadRail();
+  paintRailBtn();applyRail();
 });
-$('#railMsg').addEventListener('click',function(){railBounds=null;loadRail()});
 paintRailBtn();
 
 render();
 fitAll();
-setTimeout(function(){map.invalidateSize();scheduleRail()},200);
+applyRail();
+setTimeout(function(){map.invalidateSize()},200);
 }
 
 /* Leafletが読み込めない場合は別のCDNを順に試す */
