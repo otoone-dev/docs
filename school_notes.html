@@ -55,7 +55,8 @@ button.sm{padding:5px 8px;font-size:13px}
 .stars button{border:0;background:none;padding:2px 4px;font-size:24px;line-height:1;color:var(--bd)}
 .stars button.on{color:#f5a623}
 textarea{width:100%;min-height:72px;resize:vertical}
-.pin{width:26px;height:26px;border-radius:50%;background:#6b7280;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);display:grid;place-items:center;font-size:12px;font-weight:700}
+.pin{position:absolute;left:0;top:0;transform:translate(-50%,-50%);min-width:26px;height:26px;padding:0 4px;border-radius:13px;white-space:nowrap;background:#6b7280;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);display:grid;place-items:center;font-size:12px;font-weight:700}
+.low{width:84px;text-align:center}
 #sheet,#xmlSheet{position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.45);display:flex;align-items:flex-end}
 #sheet[hidden],#xmlSheet[hidden],.row[hidden]{display:none}
 #sheetBox,#xmlBox{background:var(--card);width:100%;max-height:75dvh;border-radius:16px 16px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
@@ -145,7 +146,7 @@ if(SORTS.indexOf(state.sortKey)<0)state.sortKey='manual';
 if(state.sortDir!=='desc')state.sortDir='asc';
 function save(){try{localStorage.setItem(LS,JSON.stringify(state))}catch(e){}}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
-function newItem(){return {id:uid(),name:'',place:'',lat:null,lng:null,dev:null,trainMin:null,walkMin:null,rating:0,note:''}}
+function newItem(){return {id:uid(),name:'',place:'',lat:null,lng:null,dev:null,devLow:null,trainMin:null,walkMin:null,rating:0,note:''}}
 
 function h(tag,props){
   var e=document.createElement(tag);props=props||{};
@@ -269,7 +270,21 @@ function colorOf(name){
 }
 function pinIcon(txt,name){
   var c=colorOf(name);
-  return L.divIcon({className:'',html:'<div class="pin" style="background:'+c[0]+';color:'+c[1]+'">'+txt+'</div>',iconSize:[26,26],iconAnchor:[13,13]});
+  var isHome=(name||'').trim()==='自宅';
+  var s=String(txt),fs=s.length>=7?10:s.length>=5?11:12;
+  var st=isHome
+    ?'background:#fff;color:'+PAL.home[0]+';border:3px solid '+PAL.home[0]+';font-size:13px'
+    :'background:'+c[0]+';color:'+c[1]+';font-size:'+fs+'px';
+  return L.divIcon({className:'',html:'<div class="pin" style="'+st+'">'+(isHome?'H':s)+'</div>',iconSize:[0,0],iconAnchor:[0,0]});
+}
+/* 地図ピンの表示文字：追加順なら番号、それ以外は並べ替え要素の値 */
+function pinLabel(it,no){
+  var k=state.sortKey;
+  if(k==='manual'||k==='name')return String(no);
+  var v=it[k];
+  if(k==='rating')return v?'★'+v:'–';
+  if(k==='dev'&&it.devLow!=null&&it.devLow!=='')return (v==null?'–':v)+'-'+it.devLow;
+  return (v==null||v==='')?'–':String(v);
 }
 function hasLoc(it){return typeof it.lat==='number'&&typeof it.lng==='number'}
 
@@ -323,7 +338,7 @@ function updateMarkers(arr){
   layer.clearLayers();
   (arr||sortedItems()).forEach(function(it,i){
     if(!hasLoc(it))return;
-    var m=L.marker([it.lat,it.lng],{icon:pinIcon(i+1,it.name),title:it.name||''}).addTo(layer);
+    var m=L.marker([it.lat,it.lng],{icon:pinIcon(pinLabel(it,i+1),it.name),title:it.name||''}).addTo(layer);
     m.bindTooltip(it.name||'(名称未入力)');
     m.on('click',function(){focusCard(it.id)});
   });
@@ -390,8 +405,14 @@ function buildCard(it,no){
   var note=h('textarea',{placeholder:'感想・メモ（雰囲気、設備、説明会の印象など）',value:it.note||'',
     oninput:function(e){it.note=e.target.value;save()}});
 
+  var low=h('input',{class:'low',type:'number',inputmode:'decimal',step:'0.1',min:'0',placeholder:'–','aria-label':'下限偏差値（特進以外のコース）',
+    value:it.devLow==null?'':String(it.devLow),
+    oninput:function(e){it.devLow=e.target.value===''?null:Number(e.target.value);save()},
+    onchange:function(){if(state.sortKey==='dev')render()}});
+
   var detail=h('div',{class:'detail'},
     h('div',{class:'place'},place,find,go),
+    h('div',{class:'line'},h('span',{class:'meta',text:'特進以外のコースがある場合：下限偏差値'}),low),
     h('div',{class:'line'},stars,del),
     note);
   detail.hidden=!open[it.id];
@@ -497,7 +518,7 @@ $('#dirBtn').addEventListener('click',function(){
 });
 
 /* ---------- XML export / import ---------- */
-var ITEM_FIELDS=['name','place','lat','lng','dev','trainMin','walkMin','rating','note'];
+var ITEM_FIELDS=['name','place','lat','lng','dev','devLow','trainMin','walkMin','rating','note'];
 function toXML(){
   var doc=document.implementation.createDocument('','schoolList',null);
   var root=doc.documentElement;
